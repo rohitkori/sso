@@ -1,26 +1,29 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
-from sqlalchemy import desc
-from sqlalchemy.orm import Session
 from urllib.parse import quote
 
-from app.models import ServiceProvider, User, ClientScope, Scope, UserSession
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.db.database import get_db
+from app.models import ClientScope, Scope, ServiceProvider, UserSession
 from app.schemas import CreateServiceProviderSchema, SessionSchema
-from app.config import Settings
-from app.database import get_db
-from app.utils import generate_authorization_code, verify_session, get_current_user, user_consent
-from fastapi.responses import RedirectResponse, JSONResponse
+from app.services.authorization_code import generate_authorization_code
+from app.services.consent import user_consent
+from app.services.session import verify_session
 
 router = APIRouter()
+
 
 @router.post("/create/")
 def create_service_provider(service_provider: CreateServiceProviderSchema, db: Session = Depends(get_db)):
     db_service_provider = db.query(ServiceProvider).filter(
-        (ServiceProvider.name == service_provider.name) &
-        (ServiceProvider.developer_id == service_provider.developer_id)
+        (ServiceProvider.name == service_provider.name)
+        & (ServiceProvider.developer_id == service_provider.developer_id)
     ).first()
     print("db_service_provider", db_service_provider)
     if db_service_provider:
-        raise HTTPException(status_code=400, detail='Service Provider already registered with this name')
+        raise HTTPException(status_code=400, detail="Service Provider already registered with this name")
 
     db_service_provider = ServiceProvider(
         name=service_provider.name,
@@ -53,26 +56,26 @@ def authorize_service_provider(form_data: SessionSchema, request: Request = Requ
         return RedirectResponse(redirect_url, status_code=303)
 
     user_consent(db, form_data, request)
-    
+
     service_provider = db.query(ServiceProvider).filter(ServiceProvider.client_id == form_data.client_id).first()
     if not service_provider:
-        raise HTTPException(status_code=400, detail='Invalid client_id')
+        raise HTTPException(status_code=400, detail="Invalid client_id")
 
-    if form_data.response_type != 'code':
-        raise HTTPException(status_code=400, detail='Unsupported response_type')
-    
+    if form_data.response_type != "code":
+        raise HTTPException(status_code=400, detail="Unsupported response_type")
+
     session_id = request.headers.get("session_id")
     session = db.query(UserSession).filter(UserSession.session_id == session_id).first()
 
     authorization_code = generate_authorization_code(db, session.user_id, form_data.client_id)
 
     if service_provider.redirect_url != form_data.redirect_url:
-        raise HTTPException(status_code=400, detail='Invalid redirect_url')
+        raise HTTPException(status_code=400, detail="Invalid redirect_url")
 
     response_message = {
-        'redirect_url': form_data.redirect_url,
-        'code': authorization_code,
-        'state': form_data.state
+        "redirect_url": form_data.redirect_url,
+        "code": authorization_code,
+        "state": form_data.state,
     }
-    
+
     return JSONResponse(content=response_message, status_code=200)

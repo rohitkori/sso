@@ -1,7 +1,8 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
 class Settings(BaseSettings):
-    secret_key: str 
+    secret_key: str
     algorithm: str
     access_token_expire_minutes: int
     sso_client_url: str

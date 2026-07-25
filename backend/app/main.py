@@ -3,9 +3,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from functools import lru_cache
 from dotenv import load_dotenv
-from app.database import engine, Base
-from app.config import Settings
-from app.router import user, service_provider, developer, api
+from app import models
+from app.api.routes import developer, oauth, service_provider, user
+from app.core.config import Settings
+from app.db.database import Base, engine
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI()
@@ -32,4 +33,4 @@ def get_settings():
 app.include_router(user.router, prefix="/user", tags=["user"])
 app.include_router(service_provider.router, prefix="/service-provider", tags=["service-provider"])
 app.include_router(developer.router, prefix="/developer", tags=["developer"])
-app.include_router(api.router, prefix="/api", tags=["api"])
+app.include_router(oauth.router, prefix="/api", tags=["api"])

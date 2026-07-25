@@ -1,20 +1,23 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Response, Request, Query
-from fastapi.responses import RedirectResponse, JSONResponse
-from sqlalchemy import desc
-from sqlalchemy.orm import Session
+from datetime import datetime
 from typing import List
-from datetime import datetime, timedelta
-from fastapi.security import OAuth2PasswordRequestForm
-from typing_extensions import Annotated
 from urllib.parse import quote
 
-from app.schemas import Token, SessionSchema
-from app.database import get_db
-from app.models import User, VerificationCode, UserSession, ServiceProvider
-from app.schemas import UserSchema, VerifyCode, ResendCode, LoginSchema
-from app.crud import create_user, get_all_users, resend_verification_code
-from app.config import Settings
-from app.utils import authenticate_user, verify_session, verify_consent, generate_authorization_code, get_scopes_with_spaces, get_current_user, get_current_service_provider
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy import desc
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.core.security import get_current_service_provider, get_current_user
+from app.crud.user import get_all_users
+from app.db.database import get_db
+from app.models import ServiceProvider, User, UserSession, VerificationCode
+from app.schemas import LoginSchema, ResendCode, SessionSchema, Token, UserSchema, VerifyCode
+from app.services.auth import authenticate_user
+from app.services.authorization_code import generate_authorization_code
+from app.services.consent import get_scopes_with_spaces, verify_consent
+from app.services.session import verify_session
+from app.services.verification import create_user_with_verification, resend_verification_code
 
 router = APIRouter()
 
@@ -26,11 +29,11 @@ def read_users_endpoint(skip: int = 0, limit: int = 100, db: Session = Depends(g
 
 
 @router.post("/signup/")
-def create_user_endpoint(user:UserSchema, db:Session=Depends(get_db)):
+def create_user_endpoint(user: UserSchema, db: Session = Depends(get_db)):
     db_user = db.query(User).filter((User.email == user.email) | (User.roll_no == user.roll_no)).first()
     if db_user:
-        raise HTTPException(status_code=400, detail='User already registered')
-    user = create_user(db, user)
+        raise HTTPException(status_code=400, detail="User already registered")
+    user = create_user_with_verification(db, user)
     return user
 
 
@@ -38,30 +41,33 @@ def create_user_endpoint(user:UserSchema, db:Session=Depends(get_db)):
 async def session_verification(
     form_data: SessionSchema,
     request: Request = Request,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     session = verify_session(db, request)
     print("Session:", session)
     if not session:
-        return RedirectResponse(f"{Settings().sso_client_url}/login?redirect_url={quote(form_data.redirect_url, safe='')}&client_id={form_data.client_id}&response_type={form_data.response_type}&state={form_data.state}&scope={quote(form_data.scope, safe='')}", status_code=303)
-    
+        return RedirectResponse(
+            f"{Settings().sso_client_url}/login?redirect_url={quote(form_data.redirect_url, safe='')}&client_id={form_data.client_id}&response_type={form_data.response_type}&state={form_data.state}&scope={quote(form_data.scope, safe='')}",
+            status_code=303,
+        )
+
     service_provider = db.query(ServiceProvider).filter(ServiceProvider.client_id == form_data.client_id).first()
     if not service_provider:
-        raise HTTPException(status_code=400, detail='Invalid client_id')
+        raise HTTPException(status_code=400, detail="Invalid client_id")
 
-    if form_data.response_type != 'code':
-        raise HTTPException(status_code=400, detail='Unsupported response_type')
+    if form_data.response_type != "code":
+        raise HTTPException(status_code=400, detail="Unsupported response_type")
 
     if service_provider.redirect_url != form_data.redirect_url:
-        raise HTTPException(status_code=400, detail='Invalid redirect_url')
-    
+        raise HTTPException(status_code=400, detail="Invalid redirect_url")
+
     session_id = request.headers.get("session_id")
     session = db.query(UserSession).filter(UserSession.session_id == session_id).first()
 
     if verify_consent(db, form_data.client_id, session.user_id):
         authorization_code = generate_authorization_code(db, session.user_id, form_data.client_id)
         redirect_url = form_data.redirect_url + f"?auth_code={authorization_code}&state={form_data.state}"
-    else :
+    else:
         scope = get_scopes_with_spaces(service_provider.id, db)
         redirect_url = f"{Settings().sso_client_url}/consent?response_type={form_data.response_type}&client_id={form_data.client_id}&state={form_data.state}&scope={quote(scope, safe='')}&redirect_url={quote(form_data.redirect_url, safe='')}"
 
@@ -72,7 +78,8 @@ async def session_verification(
 
 @router.post("/login/")
 def login_endpoint(
-    form_data: LoginSchema, db: Session = Depends(get_db)
+    form_data: LoginSchema,
+    db: Session = Depends(get_db),
 ) -> Token:
     user = authenticate_user(db, form_data.email, form_data.password)
     if not user:
@@ -84,10 +91,10 @@ def login_endpoint(
 
     service_provider = db.query(ServiceProvider).filter(ServiceProvider.client_id == form_data.client_id).first()
     if not service_provider:
-        raise HTTPException(status_code=400, detail='Invalid client_id')
+        raise HTTPException(status_code=400, detail="Invalid client_id")
 
     if service_provider.redirect_url != form_data.redirect_url:
-        raise HTTPException(status_code=400, detail='Invalid redirect_url')
+        raise HTTPException(status_code=400, detail="Invalid redirect_url")
 
     user_session = UserSession(user_id=user.id)
     db.add(user_session)
@@ -97,18 +104,21 @@ def login_endpoint(
         authorization_code = generate_authorization_code(db, user.id, form_data.client_id)
         redirect_url = form_data.redirect_url + f"?auth_code={authorization_code}&state={form_data.state}"
         return JSONResponse({"redirect_url": redirect_url, "session_id": user_session.session_id, "should_redirect": True})
-    else :
-        scopes = get_scopes_with_spaces(service_provider.id, db)
-        response_message = {'response_type': 'code',
-                            'client_id': service_provider.client_id, 
-                            'state': form_data.state, 
-                            'scope': scopes,
-                            'redirect_url': service_provider.redirect_url,
-                            'session_id': user_session.session_id,
-                            "should_redirect": False}
 
-        response = JSONResponse(content=response_message, status_code=200)
+    scopes = get_scopes_with_spaces(service_provider.id, db)
+    response_message = {
+        "response_type": "code",
+        "client_id": service_provider.client_id,
+        "state": form_data.state,
+        "scope": scopes,
+        "redirect_url": service_provider.redirect_url,
+        "session_id": user_session.session_id,
+        "should_redirect": False,
+    }
+
+    response = JSONResponse(content=response_message, status_code=200)
     return response
+
 
 @router.post("/logout")
 def session_logout(request: Request, db: Session = Depends(get_db)):
@@ -119,7 +129,6 @@ def session_logout(request: Request, db: Session = Depends(get_db)):
         user_session.last_activity = datetime.now()
         user_session.is_active = False
         db.commit()
-    # response.delete_cookie("session_id")
 
     return {"status": "logged out"}
 
@@ -127,9 +136,9 @@ def session_logout(request: Request, db: Session = Depends(get_db)):
 @router.post("/verify-code/")
 def verify_code(user_code: VerifyCode, db: Session = Depends(get_db)):
     verification_code = db.query(VerificationCode).filter(
-        VerificationCode.email == user_code.email, 
+        VerificationCode.email == user_code.email,
         VerificationCode.code == user_code.code,
-        VerificationCode.is_verified == False
+        VerificationCode.is_verified == False,
     ).order_by(desc(VerificationCode.code_expiry)).first()
 
     if not verification_code:
@@ -156,7 +165,11 @@ def resend_verify_code(user_email: ResendCode, db: Session = Depends(get_db)):
 
 
 @router.get("/me/")
-def read_users_me(current_user: User = Depends(get_current_user), current_service_provider: ServiceProvider = Depends(get_current_service_provider), db: Session = Depends(get_db)):
+def read_users_me(
+    current_user: User = Depends(get_current_user),
+    current_service_provider: ServiceProvider = Depends(get_current_service_provider),
+    db: Session = Depends(get_db),
+):
     scopes = get_scopes_with_spaces(current_service_provider.id, db).split(" ")
     response_message = {}
     for scope in scopes:

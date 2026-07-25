@@ -1,16 +1,18 @@
-from fastapi import APIRouter, Depends, Request, HTTPException, status
-from sqlalchemy.orm import Session
-from fastapi.responses import JSONResponse
+import base64
 from datetime import datetime
 
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
 
-from app.schemas import PostTokenSchema
-from app.database import get_db
+from app.core.security import create_access_token, create_refresh_token, decode_refresh_token
+from app.crud.user import get_user_by_id
+from app.db.database import get_db
 from app.models import AuthorizationCode, ServiceProvider, User
-from app.utils import create_access_token, create_refresh_token, decode_refresh_token, get_user_by_id
-import base64
+from app.schemas import PostTokenSchema
 
 router = APIRouter()
+
 
 @router.post("/token/")
 def token_endpoint(form_data: PostTokenSchema, request: Request, db: Session = Depends(get_db)):
@@ -23,17 +25,17 @@ def token_endpoint(form_data: PostTokenSchema, request: Request, db: Session = D
         authorization_code = db.query(AuthorizationCode).filter(AuthorizationCode.code == form_data.auth_code).first()
 
         if not authorization_code or authorization_code.is_used or authorization_code.expires_at < datetime.now():
-            raise HTTPException(status_code=400, detail='Invalid authorization code')
+            raise HTTPException(status_code=400, detail="Invalid authorization code")
 
         service_provider = db.query(ServiceProvider).filter(ServiceProvider.client_id == client_id).first()
 
         if authorization_code.service_provider_id != service_provider.id or service_provider.client_secret != client_secret:
-            raise HTTPException(status_code=400, detail='Invalid client credentials')
+            raise HTTPException(status_code=400, detail="Invalid client credentials")
 
         user = db.query(User).filter(User.id == authorization_code.user_id).first()
 
         if authorization_code.user_id != user.id:
-            raise HTTPException(status_code=400, detail='Invalid user')
+            raise HTTPException(status_code=400, detail="Invalid user")
 
         access_token = create_access_token(data={"sub": user.id, "client_id": client_id})
         refresh_token = create_refresh_token(data={"sub": user.id, "client_id": client_id})
@@ -46,7 +48,7 @@ def token_endpoint(form_data: PostTokenSchema, request: Request, db: Session = D
         return JSONResponse(content=response, status_code=200)
     else:
         raise HTTPException(status_code=400, detail="Invalid Authorization header")
-    
+
 
 @router.get("/token/refresh/")
 def refresh_token_endpoint(
@@ -54,7 +56,7 @@ def refresh_token_endpoint(
     db: Session = Depends(get_db),
 ):
     token = request.headers.get("refresh_token")
-    
+
     if not token:
         raise HTTPException(status_code=400, detail="Token is required")
 
@@ -66,7 +68,7 @@ def refresh_token_endpoint(
         )
     user_id = payload.get("sub")
     client_id = payload.get("client_id")
-    
+
     if not user_id:
         raise HTTPException(
             status_code=401,
@@ -81,10 +83,9 @@ def refresh_token_endpoint(
         )
 
     access_token = create_access_token(data={"sub": user.id, "client_id": client_id})
-    refresh_token = create_refresh_token(data={"sub": user.id, "client_id": client_id})
-    
+
     return {
         "access_token": access_token,
         "refresh_token": token,
-        "token_type": "bearer"
+        "token_type": "bearer",
     }
